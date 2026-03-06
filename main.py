@@ -17,6 +17,7 @@ from moneydog_db.pipelines.csv_daily_bars import (
     Stock1DayCsvPipeline,
     run_streaming_csv_pipeline,
 )
+from moneydog_db.pipelines.trade_calendar import build_trade_calendar_from_sse_index
 
 
 LOGGER = setup_logging(__name__)
@@ -106,6 +107,9 @@ def import_daily_from_csv() -> None:
     LOGGER.info("Importing index 1-day data from %s", index_daily_dir)
     run_streaming_csv_pipeline(index_pipeline, source="index_1d_csv", csv_dir=index_daily_dir)
 
+    # 基于上证指数日线更新交易日历
+    build_trade_calendar_from_sse_index()
+
 
 def main() -> None:
     """
@@ -118,7 +122,7 @@ def main() -> None:
     若需要导入 zip 分时数据，可手动调用 `import_from_zip_demo()`。
     """
     init_db()
-    import_from_zip_demo()
+    # import_from_zip_demo()
     import_daily_from_csv()
 
 

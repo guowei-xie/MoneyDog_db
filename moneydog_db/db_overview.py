@@ -82,7 +82,32 @@ def _fetch_table_stats(table_name: str) -> TableStats:
     """
     with get_connection() as conn:
         LOGGER.debug("Fetching stats for table: %s", table_name)
-        try:
+        def _has_column(col: str) -> bool:
+            """
+            判断表是否包含指定列。
+
+            :param col: 列名。
+            :return: 是否存在。
+            """
+            try:
+                v = conn.execute(
+                    """
+                    SELECT COUNT(*) AS cnt
+                    FROM information_schema.columns
+                    WHERE table_schema = 'main'
+                      AND table_name = ?
+                      AND column_name = ?
+                    """,
+                    [table_name, col],
+                ).fetchone()[0]
+                return int(v) > 0
+            except Exception:
+                return False
+
+        has_code = _has_column("code")
+        has_timeformat = _has_column("timeformat")
+
+        if has_code and has_timeformat:
             row = conn.execute(
                 f"""
                 SELECT
@@ -96,12 +121,21 @@ def _fetch_table_stats(table_name: str) -> TableStats:
             row_count = int(row[0])
             code_cnt = int(row[1]) if row[1] is not None else None
             min_v, max_v = row[2], row[3]
-        except Exception:
-            # 兜底：兼容非标准 schema 表（缺少 code/timeformat 等列）
-            LOGGER.debug("Fallback stats query for table: %s", table_name, exc_info=True)
-            row_count = int(
-                conn.execute(f'SELECT COUNT(*) AS cnt FROM "{table_name}"').fetchone()[0]
-            )
+        elif has_timeformat:
+            row = conn.execute(
+                f"""
+                SELECT
+                    COUNT(*) AS cnt,
+                    MIN(timeformat) AS min_t,
+                    MAX(timeformat) AS max_t
+                FROM "{table_name}"
+                """
+            ).fetchone()
+            row_count = int(row[0])
+            code_cnt = None
+            min_v, max_v = row[1], row[2]
+        else:
+            row_count = int(conn.execute(f'SELECT COUNT(*) AS cnt FROM "{table_name}"').fetchone()[0])
             code_cnt = None
             min_v, max_v = None, None
 

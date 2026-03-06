@@ -50,10 +50,11 @@ def init_schema(db_path: Optional[Path] = None) -> None:
     - index_1day_bars
     - stock_1m_bars
     - index_1m_bars
+    - trade_calendar
 
     :param db_path: DuckDB 文件路径，默认为配置中的路径。
     """
-    ddl_template = """
+    bars_ddl_template = """
     CREATE TABLE IF NOT EXISTS {table_name} (
         code       VARCHAR,
         name       VARCHAR,
@@ -78,7 +79,28 @@ def init_schema(db_path: Optional[Path] = None) -> None:
     with get_connection(db_path) as conn:
         for name in table_names:
             LOGGER.info("Ensuring table exists: %s", name)
-            conn.execute(ddl_template.format(table_name=name))
+            conn.execute(bars_ddl_template.format(table_name=name))
+
+        LOGGER.info("Ensuring table exists: trade_calendar")
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS trade_calendar (
+                trade_date DATE,
+                timestamp  BIGINT,
+                timeformat TIMESTAMP
+            );
+            """
+        )
+        # 索引用于保证 trade_date 唯一性与提升查询效率（若 DuckDB 版本不支持，也不影响主流程）
+        try:
+            conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_trade_calendar_trade_date ON trade_calendar(trade_date);"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_trade_calendar_timeformat ON trade_calendar(timeformat);"
+            )
+        except Exception:
+            LOGGER.debug("Failed to create trade_calendar indexes (ignored).", exc_info=True)
 
 
 def execute_sql(sql: str, db_path: Optional[Path] = None) -> duckdb.DuckDBPyRelation:
