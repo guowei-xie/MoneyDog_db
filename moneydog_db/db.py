@@ -15,7 +15,7 @@ from typing import Iterator, Optional
 
 import duckdb
 
-from .config import DUCKDB_PATH
+from .config import load_settings
 from .logging_utils import setup_logging
 
 
@@ -30,7 +30,7 @@ def get_connection(db_path: Optional[Path] = None) -> Iterator[duckdb.DuckDBPyCo
     :param db_path: DuckDB 文件路径，默认为配置中的路径。
     :return: 连接对象的迭代器，用于 with 语句。
     """
-    db_file = db_path or DUCKDB_PATH
+    db_file = db_path or load_settings().duckdb_path
     db_file.parent.mkdir(parents=True, exist_ok=True)
     LOGGER.debug("Opening DuckDB connection at %s", db_file)
     conn = duckdb.connect(str(db_file))

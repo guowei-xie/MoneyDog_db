@@ -1,0 +1,22 @@
+[db]
+# DuckDB 数据库文件路径（支持相对项目根目录的相对路径）
+path = "data/moneydog.duckdb"
+
+[paths]
+# zip 数据目录（可选；留空或删除该项则示例导入不会执行）
+index_zip_dir = "/Users/xgw/Desktop/指数测试"
+stock_zip_dir = "/Users/xgw/Desktop/个股测试"
+
+[logging]
+# 日志级别：DEBUG / INFO / WARNING / ERROR
+level = "INFO"
+# 可选：写入日志文件（目录建议使用 logs/，已在 .gitignore 中忽略）
+file = "logs/moneydog.log"
+
+[qmt_server]
+# QMT 远程数据服务配置
+# 需要与远程 `qmt-store` 服务保持一致
+base_url = "http://49.232.236.165:8000"
+# 启动 qmt-store 服务时控制台打印的 Token
+token = "fc1693d8c46541fd0c16182a4632e33402176fb062f6a18c7936f30a6996d80a"
+

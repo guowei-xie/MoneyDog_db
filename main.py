@@ -7,6 +7,7 @@
 from pathlib import Path
 
 from moneydog_db.db import init_schema
+from moneydog_db.config import load_settings
 from moneydog_db.logging_utils import setup_logging
 from moneydog_db.pipelines.zip_minute_bars import (
     Index1MinZipPipeline,
@@ -34,11 +35,26 @@ def import_from_zip_demo() -> None:
     示例：从指定 zip 目录导入 1 分钟指数与个股分时数据。
 
     注意：
-    - 默认使用用户桌面的测试数据路径；
-    - 实际使用时可根据需要调整目录路径和年份范围。
+    - zip 数据目录从项目根目录 `config.toml` 读取；
+    - 若未配置目录或目录不存在，将跳过导入并给出提示日志。
     """
-    index_zip_dir = Path("/Users/xgw/Desktop/指数测试")
-    stock_zip_dir = Path("/Users/xgw/Desktop/个股测试")
+    settings = load_settings()
+    index_zip_dir = settings.index_zip_dir
+    stock_zip_dir = settings.stock_zip_dir
+
+    if index_zip_dir is None or stock_zip_dir is None:
+        LOGGER.warning(
+            "未在 config.toml 配置 zip 目录（paths.index_zip_dir / paths.stock_zip_dir），已跳过示例导入。"
+        )
+        return
+
+    if not index_zip_dir.exists() or not stock_zip_dir.exists():
+        LOGGER.warning(
+            "zip 目录不存在，已跳过示例导入。index=%s stock=%s",
+            index_zip_dir,
+            stock_zip_dir,
+        )
+        return
 
     index_pipeline = Index1MinZipPipeline(zip_dir=index_zip_dir)
     stock_pipeline = Stock1MinZipPipeline(zip_dir=stock_zip_dir)
