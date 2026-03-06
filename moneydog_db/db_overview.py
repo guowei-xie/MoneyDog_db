@@ -7,7 +7,8 @@
 
 from __future__ import annotations
 
-from typing import List, Tuple, Sequence, Any
+from dataclasses import dataclass
+from typing import List, Tuple, Sequence, Any, Optional
 import sys
 from pathlib import Path
 
@@ -23,6 +24,27 @@ from moneydog_db.logging_utils import setup_logging
 
 
 LOGGER = setup_logging(__name__)
+
+
+@dataclass(frozen=True)
+class TableStats:
+    """
+    表统计结果。
+
+    :param table_name: 表名。
+    :param row_count: 行数。
+    :param code_count_approx: 代码数量（近似去重计数）；无 code 列时为 None。
+    :param min_time: 最早 timeformat（字符串）。
+    :param max_time: 最晚 timeformat（字符串）。
+    :param max_time_value: 最晚 timeformat 的原始值，用于取样查询。
+    """
+
+    table_name: str
+    row_count: int
+    code_count_approx: Optional[int]
+    min_time: str
+    max_time: str
+    max_time_value: Any
 
 
 def _fetch_table_names() -> List[str]:
@@ -45,49 +67,86 @@ def _fetch_table_names() -> List[str]:
     return [r[0] for r in rows]
 
 
-def _fetch_table_stats(table_name: str) -> Tuple[int, str, str]:
+def _fetch_table_stats(table_name: str) -> TableStats:
     """
     获取指定表的基础统计信息。
 
     当前统计包括：
     - 行数；
+    - 代码数量（近似去重计数，若存在 code 列）；
     - 最早时间（timeformat 列）；
     - 最晚时间（timeformat 列）。
 
     :param table_name: 需要统计的表名。
-    :return: (行数, 最早时间字符串, 最晚时间字符串)。
+    :return: TableStats。
     """
     with get_connection() as conn:
         LOGGER.debug("Fetching stats for table: %s", table_name)
-        row_count: int = conn.execute(
-            f'SELECT COUNT(*) AS cnt FROM "{table_name}"'
-        ).fetchone()[0]
+        try:
+            row = conn.execute(
+                f"""
+                SELECT
+                    COUNT(*) AS cnt,
+                    approx_count_distinct(code) AS code_cnt,
+                    MIN(timeformat) AS min_t,
+                    MAX(timeformat) AS max_t
+                FROM "{table_name}"
+                """
+            ).fetchone()
+            row_count = int(row[0])
+            code_cnt = int(row[1]) if row[1] is not None else None
+            min_v, max_v = row[2], row[3]
+        except Exception:
+            # 兜底：兼容非标准 schema 表（缺少 code/timeformat 等列）
+            LOGGER.debug("Fallback stats query for table: %s", table_name, exc_info=True)
+            row_count = int(
+                conn.execute(f'SELECT COUNT(*) AS cnt FROM "{table_name}"').fetchone()[0]
+            )
+            code_cnt = None
+            min_v, max_v = None, None
 
         if row_count == 0:
-            return 0, "-", "-"
+            return TableStats(
+                table_name=table_name,
+                row_count=0,
+                code_count_approx=code_cnt,
+                min_time="-",
+                max_time="-",
+                max_time_value=None,
+            )
 
-        min_max = conn.execute(
-            f'SELECT MIN(timeformat), MAX(timeformat) FROM "{table_name}"'
-        ).fetchone()
-
-    min_time = str(min_max[0]) if min_max[0] is not None else "-"
-    max_time = str(min_max[1]) if min_max[1] is not None else "-"
-    return row_count, min_time, max_time
+    min_time = str(min_v) if min_v is not None else "-"
+    max_time = str(max_v) if max_v is not None else "-"
+    return TableStats(
+        table_name=table_name,
+        row_count=row_count,
+        code_count_approx=code_cnt,
+        min_time=min_time,
+        max_time=max_time,
+        max_time_value=max_v,
+    )
 
 
 def _fetch_table_samples(
     table_name: str,
+    max_time_value: Any,
     limit: int = 5,
 ) -> Tuple[Sequence[str], List[Sequence[Any]]]:
     """
-    获取指定表的示例记录（末尾若干行）。
+    获取指定表的示例记录（最近 timeformat 的若干行）。
 
-    当前按 timeformat 降序读取若干行，用于在终端展示最近一段时间的数据样貌。
+    说明：
+    - 对于行数较大的表，`ORDER BY timeformat DESC LIMIT N` 可能触发全量排序；
+      因此这里改为：先取 MAX(timeformat)，再按该时刻取样，避免排序开销。
 
     :param table_name: 需要读取的表名。
+    :param max_time_value: 表的 MAX(timeformat) 原始值（来自统计结果）。
     :param limit: 示例行数上限。
     :return: (列名列表, 示例数据行列表)。
     """
+    if max_time_value is None:
+        return (), []
+
     with get_connection() as conn:
         LOGGER.debug(
             "Fetching sample rows for table: %s, limit=%d",
@@ -95,11 +154,10 @@ def _fetch_table_samples(
             limit,
         )
         rel = conn.execute(
-            f'SELECT * FROM "{table_name}" ORDER BY timeformat DESC LIMIT {limit}'
+            f'SELECT * FROM "{table_name}" WHERE timeformat = ? LIMIT {limit}',
+            [max_time_value],
         )
-        fetched: List[Sequence[Any]] = rel.fetchall()
-        # 由于按 timeformat 降序取数，这里在内存中反转，保证打印时由旧到新。
-        rows: List[Sequence[Any]] = list(reversed(fetched))
+        rows: List[Sequence[Any]] = rel.fetchall()
         columns: Sequence[str] = tuple(col[0] for col in rel.description or [])
 
     return columns, rows
@@ -122,12 +180,15 @@ def show_db_overview() -> None:
         LOGGER.warning("当前数据库中未发现任何用户表。")
         return
 
-    headers = ["表名", "行数", "最早时间", "最晚时间"]
-    rows: List[Tuple[str, str, str, str]] = []
+    headers = ["表名", "行数", "代码数(约)", "最早时间", "最晚时间"]
+    rows: List[Tuple[str, str, str, str, str]] = []
+    stats_by_table: dict[str, TableStats] = {}
 
     for name in table_names:
-        count, min_time, max_time = _fetch_table_stats(name)
-        rows.append((name, str(count), min_time, max_time))
+        stats = _fetch_table_stats(name)
+        stats_by_table[name] = stats
+        code_cnt_str = str(stats.code_count_approx) if stats.code_count_approx is not None else "-"
+        rows.append((name, str(stats.row_count), code_cnt_str, stats.min_time, stats.max_time))
 
     # 计算每一列的宽度，方便对齐输出
     col_widths = [len(h) for h in headers]
@@ -135,7 +196,7 @@ def show_db_overview() -> None:
         for idx, value in enumerate(row):
             col_widths[idx] = max(col_widths[idx], len(value))
 
-    def _format_row(values: Tuple[str, str, str, str]) -> str:
+    def _format_row(values: Tuple[str, str, str, str, str]) -> str:
         return " | ".join(
             v.ljust(col_widths[i]) for i, v in enumerate(values)
         )
@@ -153,7 +214,9 @@ def show_db_overview() -> None:
     # 展示每个表的示例记录
     for name in table_names:
         LOGGER.info("Printing sample rows for table: %s", name)
-        columns, samples = _fetch_table_samples(name, limit=5)
+        stats = stats_by_table.get(name)
+        max_time_value = stats.max_time_value if stats is not None else None
+        columns, samples = _fetch_table_samples(name, max_time_value=max_time_value, limit=5)
         if not samples:
             print(f"\n表 `{name}` 无数据示例（表为空）。")
             continue
@@ -182,7 +245,10 @@ def show_db_overview() -> None:
 
         separator_sample = "-+-".join("-" * w for w in col_widths_sample)
 
-        print(f"\n表 `{name}` 示例记录（最多 5 行）：")
+        suffix = ""
+        if stats is not None and stats.max_time != "-":
+            suffix = f"（timeformat={stats.max_time}）"
+        print(f"\n表 `{name}` 示例记录（最多 5 行）{suffix}：")
         print(_format_sample_row(col_names))
         print(separator_sample)
         for row in sample_rows:

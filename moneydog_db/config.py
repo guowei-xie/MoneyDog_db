@@ -67,6 +67,8 @@ class Settings:
     duckdb_path: Path
     index_zip_dir: Optional[Path]
     stock_zip_dir: Optional[Path]
+    index_daily_dir: Optional[Path]
+    stock_daily_dir: Optional[Path]
     log_level: str
     log_file: Optional[Path]
 
@@ -108,6 +110,8 @@ def _parse_settings(project_root: Path, data: Mapping[str, Any]) -> Settings:
 
     index_zip_dir = _resolve_optional_path(project_root, paths.get("index_zip_dir"))
     stock_zip_dir = _resolve_optional_path(project_root, paths.get("stock_zip_dir"))
+    index_daily_dir = _resolve_optional_path(project_root, paths.get("index_daily_dir"))
+    stock_daily_dir = _resolve_optional_path(project_root, paths.get("stock_daily_dir"))
     log_level = str(logging_cfg.get("level", "INFO")).upper()
     log_file = _resolve_optional_path(project_root, logging_cfg.get("file"))
 
@@ -116,6 +120,8 @@ def _parse_settings(project_root: Path, data: Mapping[str, Any]) -> Settings:
         duckdb_path=duckdb_path,
         index_zip_dir=index_zip_dir,
         stock_zip_dir=stock_zip_dir,
+        index_daily_dir=index_daily_dir,
+        stock_daily_dir=stock_daily_dir,
         log_level=log_level,
         log_file=log_file,
     )
