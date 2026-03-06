@@ -4,8 +4,6 @@
 用于演示如何初始化数据库结构，并展示如何调用基于 zip 的分时数据导入管道。
 """
 
-from pathlib import Path
-
 from moneydog_db.db import init_schema
 from moneydog_db.config import load_settings
 from moneydog_db.logging_utils import setup_logging
@@ -35,7 +33,7 @@ def import_from_zip_demo() -> None:
     示例：从指定 zip 目录导入 1 分钟指数与个股分时数据。
 
     注意：
-    - zip 数据目录从项目根目录 `config.toml` 读取；
+    - zip 数据目录从项目根目录 `config.ini` 读取；
     - 若未配置目录或目录不存在，将跳过导入并给出提示日志。
     """
     settings = load_settings()
@@ -44,7 +42,7 @@ def import_from_zip_demo() -> None:
 
     if index_zip_dir is None or stock_zip_dir is None:
         LOGGER.warning(
-            "未在 config.toml 配置 zip 目录（paths.index_zip_dir / paths.stock_zip_dir），已跳过示例导入。"
+            "未在 config.ini 配置 zip 目录（paths.index_zip_dir / paths.stock_zip_dir），已跳过示例导入。"
         )
         return
 

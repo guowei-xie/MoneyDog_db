@@ -3,11 +3,12 @@
 
 本项目采用“配置文件优先”的方式管理路径、日志等运行参数，避免硬编码与环境变量依赖。
 
-默认会读取项目根目录下的 `config.toml`；当配置文件不存在时，使用内置默认值。
+默认会读取项目根目录下的 `config.ini`；当配置文件不存在时，使用内置默认值。
 """
 
 from __future__ import annotations
 
+import configparser
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -31,20 +32,26 @@ def get_default_db_path(project_root: Optional[Path] = None) -> Path:
 
 def get_default_config_path(project_root: Optional[Path] = None) -> Path:
     """
-    获取默认配置文件路径（项目根目录下的 config.toml）。
+    获取默认配置文件路径（项目根目录下的 config.ini）。
 
     :param project_root: 可选的项目根目录；为空时自动推导。
     :return: 配置文件路径。
     """
     root = project_root or get_project_root()
-    return root / "config.toml"
+    return root / "config.ini"
 
 
 def _as_path(value: Any) -> Path:
-    """
-    将输入转换为 Path，并做 `~` 展开。
-    """
+    """将输入转换为 Path，并做 `~` 展开。"""
     return Path(str(value)).expanduser()
+
+
+def _resolve_optional_path(project_root: Path, raw: Any) -> Optional[Path]:
+    """将配置中的可选路径解析为绝对 Path，空值返回 None。"""
+    if not raw:
+        return None
+    p = _as_path(raw)
+    return (project_root / p).resolve() if not p.is_absolute() else p.resolve()
 
 
 @dataclass(frozen=True)
@@ -62,8 +69,6 @@ class Settings:
     stock_zip_dir: Optional[Path]
     log_level: str
     log_file: Optional[Path]
-    qmt_base_url: str
-    qmt_token: Optional[str]
 
 
 def _get_table(d: Mapping[str, Any], key: str) -> Mapping[str, Any]:
@@ -71,50 +76,40 @@ def _get_table(d: Mapping[str, Any], key: str) -> Mapping[str, Any]:
     return v if isinstance(v, Mapping) else {}
 
 
+def _ini_to_dict(parser: configparser.ConfigParser) -> dict[str, dict[str, Any]]:
+    """
+    将 ConfigParser 解析结果转为嵌套字典，供 _parse_settings 使用。
+
+    :param parser: 已读取 INI 的 ConfigParser。
+    :return: 形如 {"db": {"path": "..."}, "paths": {...}, "logging": {...}}。
+    """
+    data: dict[str, dict[str, Any]] = {}
+    for section in parser.sections():
+        data[section] = dict(parser[section])
+    return data
+
+
 def _parse_settings(project_root: Path, data: Mapping[str, Any]) -> Settings:
     """
-    从 TOML 字典解析 Settings。
+    从配置字典解析 Settings。
 
     :param project_root: 项目根目录。
-    :param data: tomllib 解析后的字典。
+    :param data: 由 INI 解析得到的嵌套字典（section -> option -> value）。
     :return: Settings。
     """
     db = _get_table(data, "db")
     paths = _get_table(data, "paths")
     logging_cfg = _get_table(data, "logging")
-    qmt_cfg = _get_table(data, "qmt_server")
 
     duckdb_path_raw = db.get("path", str(get_default_db_path(project_root)))
     duckdb_path = _as_path(duckdb_path_raw)
     if not duckdb_path.is_absolute():
         duckdb_path = (project_root / duckdb_path).resolve()
 
-    index_zip_dir_raw = paths.get("index_zip_dir", None)
-    stock_zip_dir_raw = paths.get("stock_zip_dir", None)
-
-    index_zip_dir = None
-    if index_zip_dir_raw:
-        p = _as_path(index_zip_dir_raw)
-        index_zip_dir = (project_root / p).resolve() if not p.is_absolute() else p.resolve()
-
-    stock_zip_dir = None
-    if stock_zip_dir_raw:
-        p = _as_path(stock_zip_dir_raw)
-        stock_zip_dir = (project_root / p).resolve() if not p.is_absolute() else p.resolve()
-
+    index_zip_dir = _resolve_optional_path(project_root, paths.get("index_zip_dir"))
+    stock_zip_dir = _resolve_optional_path(project_root, paths.get("stock_zip_dir"))
     log_level = str(logging_cfg.get("level", "INFO")).upper()
-
-    log_file = None
-    log_file_raw = logging_cfg.get("file", None)
-    if log_file_raw:
-        p = _as_path(log_file_raw)
-        log_file = (project_root / p).resolve() if not p.is_absolute() else p.resolve()
-
-    qmt_base_url_raw = qmt_cfg.get("base_url", "http://localhost:8000")
-    qmt_base_url = str(qmt_base_url_raw).rstrip("/")
-
-    qmt_token_raw = qmt_cfg.get("token", None)
-    qmt_token = str(qmt_token_raw) if qmt_token_raw is not None else None
+    log_file = _resolve_optional_path(project_root, logging_cfg.get("file"))
 
     return Settings(
         project_root=project_root,
@@ -123,8 +118,6 @@ def _parse_settings(project_root: Path, data: Mapping[str, Any]) -> Settings:
         stock_zip_dir=stock_zip_dir,
         log_level=log_level,
         log_file=log_file,
-        qmt_base_url=qmt_base_url,
-        qmt_token=qmt_token,
     )
 
 
@@ -133,7 +126,7 @@ def load_settings(config_path: Optional[str] = None) -> Settings:
     """
     加载项目配置（带缓存）。
 
-    默认读取项目根目录 `config.toml`；文件不存在时返回默认 Settings。
+    默认读取项目根目录 `config.ini`；文件不存在时返回默认 Settings。
 
     :param config_path: 可选配置文件路径字符串；为空时使用默认路径。
     :return: Settings 配置对象。
@@ -146,13 +139,11 @@ def load_settings(config_path: Optional[str] = None) -> Settings:
     if not cfg_path.exists():
         return _parse_settings(project_root, {})
 
+    parser = configparser.ConfigParser()
     try:
-        import tomllib  # type: ignore[reportMissingImports]  # Python 3.11+
-    except ModuleNotFoundError as e:  # pragma: no cover
-        raise RuntimeError("当前 Python 版本不支持 tomllib，请升级至 Python 3.11+。") from e
-
-    data = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
-    if not isinstance(data, Mapping):
+        parser.read(cfg_path, encoding="utf-8")
+    except configparser.Error:
         return _parse_settings(project_root, {})
-    return _parse_settings(project_root, data)
 
+    data = _ini_to_dict(parser)
+    return _parse_settings(project_root, data)
