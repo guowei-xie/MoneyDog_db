@@ -71,6 +71,11 @@ class Settings:
     stock_daily_dir: Optional[Path]
     log_level: str
     log_file: Optional[Path]
+    # 导入相关的内存控制参数（可通过 config.ini 的 [ingestion] 段配置）
+    csv_batch_files: int          # 日线 CSV 导入：每批最多累积多少个文件
+    csv_batch_max_rows: int       # 日线 CSV 导入：每批最多累积多少行
+    minute_batch_files: int       # 分时 zip 导入：每批最多累积多少个分块
+    minute_batch_max_rows: int    # 分时 zip 导入：每批最多累积多少行
 
 
 def _get_table(d: Mapping[str, Any], key: str) -> Mapping[str, Any]:
@@ -91,6 +96,24 @@ def _ini_to_dict(parser: configparser.ConfigParser) -> dict[str, dict[str, Any]]
     return data
 
 
+def _get_int(table: Mapping[str, Any], key: str, default: int) -> int:
+    """
+    从配置表中安全读取整型值。
+
+    :param table: 某一配置段（如 "ingestion"）对应的字典。
+    :param key:   键名称。
+    :param default: 解析失败或不存在时的默认值。
+    :return: 对应的整型配置值。
+    """
+    raw = table.get(key, None)
+    if raw is None:
+        return default
+    try:
+        return int(str(raw).strip())
+    except (TypeError, ValueError):
+        return default
+
+
 def _parse_settings(project_root: Path, data: Mapping[str, Any]) -> Settings:
     """
     从配置字典解析 Settings。
@@ -102,6 +125,7 @@ def _parse_settings(project_root: Path, data: Mapping[str, Any]) -> Settings:
     db = _get_table(data, "db")
     paths = _get_table(data, "paths")
     logging_cfg = _get_table(data, "logging")
+    ingestion_cfg = _get_table(data, "ingestion")
 
     duckdb_path_raw = db.get("path", str(get_default_db_path(project_root)))
     duckdb_path = _as_path(duckdb_path_raw)
@@ -115,6 +139,12 @@ def _parse_settings(project_root: Path, data: Mapping[str, Any]) -> Settings:
     log_level = str(logging_cfg.get("level", "INFO")).upper()
     log_file = _resolve_optional_path(project_root, logging_cfg.get("file"))
 
+    # 导入相关内存控制参数，提供合理默认值以兼容现有逻辑
+    csv_batch_files = _get_int(ingestion_cfg, "csv_batch_files", 200)
+    csv_batch_max_rows = _get_int(ingestion_cfg, "csv_batch_max_rows", 500_000)
+    minute_batch_files = _get_int(ingestion_cfg, "minute_batch_files", 25)
+    minute_batch_max_rows = _get_int(ingestion_cfg, "minute_batch_max_rows", 200_000)
+
     return Settings(
         project_root=project_root,
         duckdb_path=duckdb_path,
@@ -124,6 +154,10 @@ def _parse_settings(project_root: Path, data: Mapping[str, Any]) -> Settings:
         stock_daily_dir=stock_daily_dir,
         log_level=log_level,
         log_file=log_file,
+        csv_batch_files=csv_batch_files,
+        csv_batch_max_rows=csv_batch_max_rows,
+        minute_batch_files=minute_batch_files,
+        minute_batch_max_rows=minute_batch_max_rows,
     )
 
 

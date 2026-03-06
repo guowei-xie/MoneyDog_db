@@ -122,7 +122,7 @@ def main() -> None:
     若需要导入 zip 分时数据，可手动调用 `import_from_zip_demo()`。
     """
     init_db()
-    # import_from_zip_demo()
+    import_from_zip_demo()
     import_daily_from_csv()
 
 

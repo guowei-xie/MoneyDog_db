@@ -23,6 +23,7 @@ import pandas as pd
 from .base import BaseIngestionPipeline
 from ..db import get_connection
 from ..logging_utils import setup_logging
+from ..config import load_settings
 
 
 LOGGER = setup_logging(__name__)
@@ -368,7 +369,14 @@ class Stock1MinZipPipeline(BaseIngestionPipeline):
         return cleaned
 
 
-def _run_streaming_pipeline(pipeline: BaseIngestionPipeline, source: str, zip_dir: Path) -> None:
+def _run_streaming_pipeline(
+    pipeline: BaseIngestionPipeline,
+    source: str,
+    zip_dir: Path,
+    *,
+    batch_files: int | None = None,
+    batch_max_rows: int | None = None,
+) -> None:
     """
     以流式方式执行管道：逐个小批次提取、清洗并写入数据库。
 
@@ -376,6 +384,13 @@ def _run_streaming_pipeline(pipeline: BaseIngestionPipeline, source: str, zip_di
     :param source:   便于日志识别的数据源描述。
     """
     LOGGER.info("Starting streaming pipeline for table %s (%s)", pipeline.table_name, source)
+
+    # 若未显式指定批次大小，则从全局配置中读取默认值
+    settings = load_settings()
+    if batch_files is None:
+        batch_files = settings.minute_batch_files
+    if batch_max_rows is None:
+        batch_max_rows = settings.minute_batch_max_rows
 
     # 预估总文件数用于进度条展示
     zip_files, total_chunks = _scan_zip_directory(zip_dir)

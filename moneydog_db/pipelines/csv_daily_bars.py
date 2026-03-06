@@ -22,6 +22,7 @@ import pandas as pd
 from .base import BaseIngestionPipeline
 from ..db import get_connection
 from ..logging_utils import setup_logging
+from ..config import load_settings
 
 
 LOGGER = setup_logging(__name__)
@@ -423,8 +424,8 @@ def run_streaming_csv_pipeline(
     csv_dir: Path,
     pattern: str = "*.csv",
     *,
-    batch_files: int = 200,
-    batch_max_rows: int = 500_000,
+    batch_files: int | None = None,
+    batch_max_rows: int | None = None,
     max_files: int | None = None,
     continue_on_error: bool = True,
 ) -> None:
@@ -435,12 +436,19 @@ def run_streaming_csv_pipeline(
     :param source: 便于日志识别的数据源描述。
     :param csv_dir: CSV 目录。
     :param pattern: 文件匹配模式（默认 *.csv）。
-    :param batch_files: 每批最多累积多少个文件再落库。
-    :param batch_max_rows: 每批最多累积多少行再落库。
+    :param batch_files: 每批最多累积多少个文件再落库；为 None 时使用配置默认值。
+    :param batch_max_rows: 每批最多累积多少行再落库；为 None 时使用配置默认值。
     :param max_files: 可选，最多处理多少个文件（用于冒烟测试）。
     :param continue_on_error: 单文件异常时是否继续（建议 True，避免全量导入被单点阻断）。
     """
     LOGGER.info("Starting streaming csv pipeline for table %s (%s)", pipeline.table_name, source)
+
+    # 若调用方未显式指定批次大小，则从配置中读取默认值
+    settings = load_settings()
+    if batch_files is None:
+        batch_files = settings.csv_batch_files
+    if batch_max_rows is None:
+        batch_max_rows = settings.csv_batch_max_rows
 
     scan = _scan_csv_directory(Path(csv_dir), pattern=pattern)
     csv_files = scan.files
