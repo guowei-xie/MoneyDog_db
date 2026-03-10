@@ -60,13 +60,13 @@ class Settings:
     项目运行配置。
 
     - 所有路径均建议使用相对项目根目录的相对路径或绝对路径；
-    - `index_zip_dir`/`stock_zip_dir` 默认留空，示例入口可按需启用。
+    - 分时数据源当前为本地目录下的 CSV 文件（`index_minute_dir`/`stock_minute_dir`）。
     """
 
     project_root: Path
     duckdb_path: Path
-    index_zip_dir: Optional[Path]
-    stock_zip_dir: Optional[Path]
+    index_minute_dir: Optional[Path]
+    stock_minute_dir: Optional[Path]
     index_daily_dir: Optional[Path]
     stock_daily_dir: Optional[Path]
     log_level: str
@@ -74,8 +74,8 @@ class Settings:
     # 导入相关的内存控制参数（可通过 config.ini 的 [ingestion] 段配置）
     csv_batch_files: int          # 日线 CSV 导入：每批最多累积多少个文件
     csv_batch_max_rows: int       # 日线 CSV 导入：每批最多累积多少行
-    minute_batch_files: int       # 分时 zip 导入：每批最多累积多少个分块
-    minute_batch_max_rows: int    # 分时 zip 导入：每批最多累积多少行
+    minute_batch_files: int       # 分时 CSV 导入：每批最多累积多少个文件
+    minute_batch_max_rows: int    # 分时 CSV 导入：每批最多累积多少行
 
 
 def _get_table(d: Mapping[str, Any], key: str) -> Mapping[str, Any]:
@@ -132,8 +132,8 @@ def _parse_settings(project_root: Path, data: Mapping[str, Any]) -> Settings:
     if not duckdb_path.is_absolute():
         duckdb_path = (project_root / duckdb_path).resolve()
 
-    index_zip_dir = _resolve_optional_path(project_root, paths.get("index_zip_dir"))
-    stock_zip_dir = _resolve_optional_path(project_root, paths.get("stock_zip_dir"))
+    index_minute_dir = _resolve_optional_path(project_root, paths.get("index_minute_dir"))
+    stock_minute_dir = _resolve_optional_path(project_root, paths.get("stock_minute_dir"))
     index_daily_dir = _resolve_optional_path(project_root, paths.get("index_daily_dir"))
     stock_daily_dir = _resolve_optional_path(project_root, paths.get("stock_daily_dir"))
     log_level = str(logging_cfg.get("level", "INFO")).upper()
@@ -148,8 +148,8 @@ def _parse_settings(project_root: Path, data: Mapping[str, Any]) -> Settings:
     return Settings(
         project_root=project_root,
         duckdb_path=duckdb_path,
-        index_zip_dir=index_zip_dir,
-        stock_zip_dir=stock_zip_dir,
+        index_minute_dir=index_minute_dir,
+        stock_minute_dir=stock_minute_dir,
         index_daily_dir=index_daily_dir,
         stock_daily_dir=stock_daily_dir,
         log_level=log_level,

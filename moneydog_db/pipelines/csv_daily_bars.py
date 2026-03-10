@@ -20,6 +20,7 @@ from typing import Callable, Iterator, List, Tuple
 import pandas as pd
 
 from .base import BaseIngestionPipeline
+from ..ingestion_state import ensure_checkpoint_table, load_checkpoint, save_checkpoint
 from ..db import get_connection
 from ..logging_utils import setup_logging
 from ..config import load_settings
@@ -428,6 +429,7 @@ def run_streaming_csv_pipeline(
     batch_max_rows: int | None = None,
     max_files: int | None = None,
     continue_on_error: bool = True,
+    resume: bool = True,
 ) -> None:
     """
     以流式方式执行 CSV 导入：逐文件读取、清洗并批量写入数据库。
@@ -440,6 +442,7 @@ def run_streaming_csv_pipeline(
     :param batch_max_rows: 每批最多累积多少行再落库；为 None 时使用配置默认值。
     :param max_files: 可选，最多处理多少个文件（用于冒烟测试）。
     :param continue_on_error: 单文件异常时是否继续（建议 True，避免全量导入被单点阻断）。
+    :param resume: 是否根据导入进度表启用断点续传（默认 True）。
     """
     LOGGER.info("Starting streaming csv pipeline for table %s (%s)", pipeline.table_name, source)
 
@@ -465,11 +468,12 @@ def run_streaming_csv_pipeline(
     batch_rows = 0
     batch_frames: List[pd.DataFrame] = []
 
-    def _flush_batch(conn: object) -> None:
+    def _flush_batch(conn: object, succeeded_files: int) -> None:
         """
         将当前批次缓存的数据合并后一次性写入数据库。
 
         :param conn: DuckDB 连接对象（由上层统一管理）。
+        :param succeeded_files: 当前已成功处理完成的文件数量。
         """
         nonlocal batch_rows, batch_frames
         if not batch_frames:
@@ -481,58 +485,78 @@ def run_streaming_csv_pipeline(
             len(batch_frames),
             len(batch_df),
         )
-        pipeline.load(batch_df, conn=conn)
+        conn.execute("BEGIN TRANSACTION")
+        try:
+            pipeline.load(batch_df, conn=conn)
+            save_checkpoint(conn, pipeline.table_name, source, succeeded_files)
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
         batch_frames = []
         batch_rows = 0
 
     processed = 0
     failed = 0
+    succeeded = 0
     last_percent = -1
 
     with get_connection() as conn:
-        conn.execute("BEGIN TRANSACTION")
-        try:
-            for file_id, raw_df in pipeline.extract(csv_files):
-                processed += 1
-                try:
-                    cleaned = pipeline.clean(raw_df)
-                    if not cleaned.empty:
-                        batch_frames.append(cleaned)
-                        batch_rows += len(cleaned)
-                except Exception:
-                    failed += 1
-                    LOGGER.exception(
-                        "Pipeline %s (%s) failed on file %s (continue=%s)",
+        ensure_checkpoint_table(conn)
+        if resume:
+            ckpt = load_checkpoint(conn, pipeline.table_name, source)
+            if ckpt is not None and ckpt.completed_files > 0:
+                skip = min(ckpt.completed_files, len(csv_files))
+                if skip:
+                    LOGGER.info(
+                        "Resuming csv pipeline for table %s (%s): skipping first %d/%d files",
                         pipeline.table_name,
                         source,
-                        file_id,
-                        continue_on_error,
+                        skip,
+                        len(csv_files),
                     )
-                    if not continue_on_error:
-                        raise
+                    csv_files = csv_files[skip:]
+                    processed = skip
+                    succeeded = skip
 
-                if len(batch_frames) >= batch_files or batch_rows >= batch_max_rows:
-                    _flush_batch(conn)
+        for file_id, raw_df in pipeline.extract(csv_files):
+            processed += 1
+            try:
+                cleaned = pipeline.clean(raw_df)
+                succeeded += 1
+                if not cleaned.empty:
+                    batch_frames.append(cleaned)
+                    batch_rows += len(cleaned)
+            except Exception:
+                failed += 1
+                LOGGER.exception(
+                    "Pipeline %s (%s) failed on file %s (continue=%s)",
+                    pipeline.table_name,
+                    source,
+                    file_id,
+                    continue_on_error,
+                )
+                if not continue_on_error:
+                    raise
 
-                if LOGGER.isEnabledFor(logging.INFO) and total_files > 0:
-                    percent = int(processed * 100 / total_files)
-                    if percent != last_percent:
-                        LOGGER.info(
-                            "Pipeline %s (%s) progress: %3d%% (%d/%d files, failed=%d)",
-                            pipeline.table_name,
-                            source,
-                            percent,
-                            processed,
-                            total_files,
-                            failed,
-                        )
-                        last_percent = percent
+            if len(batch_frames) >= batch_files or batch_rows >= batch_max_rows:
+                _flush_batch(conn, succeeded_files=succeeded)
 
-            _flush_batch(conn)
-            conn.execute("COMMIT")
-        except Exception:
-            conn.execute("ROLLBACK")
-            raise
+            if LOGGER.isEnabledFor(logging.INFO) and total_files > 0:
+                percent = int(processed * 100 / total_files)
+                if percent != last_percent:
+                    LOGGER.info(
+                        "Pipeline %s (%s) progress: %3d%% (%d/%d files, failed=%d)",
+                        pipeline.table_name,
+                        source,
+                        percent,
+                        processed,
+                        total_files,
+                        failed,
+                    )
+                    last_percent = percent
+
+        _flush_batch(conn, succeeded_files=succeeded)
 
     LOGGER.info(
         "Finished streaming csv pipeline for table %s (%s). processed=%d failed=%d",
